@@ -96,7 +96,7 @@ HEIC is not supported by sharp's prebuilt binaries. iPhone users should send HEI
 **Why:** A chat reply is not interactive, so a second of extra work is barely noticed. It finds more codes in photos with several labels, and the user cannot retry with a "deep" toggle the way they can in the web UI.
 
 ### No bot framework; minimal Bot API client
-**Decision:** `bot/telegram.ts` wraps the 10 Bot API methods the bot uses over `fetch`, with types for only the fields it reads. `sendDocument` posts `multipart/form-data` built with the global `FormData`; every other method posts JSON.
+**Decision:** `bot/telegram.ts` wraps the 13 Bot API methods the bot uses over `fetch`, with types for only the fields it reads. `sendDocument` posts `multipart/form-data` built with the global `FormData`; every other method posts JSON.
 **Why:** A framework (grammY, Telegraf) would add a dependency and its own update model for very little gain at this size. A small client is easy to read and to fake in tests.
 
 ### Runtime: `node --import tsx`, no build step
@@ -210,6 +210,27 @@ A crash at any point leaves either the old file or the new one in use, never a h
 
 **Shutdown:** On shutdown, albums still waiting for photos are processed at once, within the existing grace period.
 
+### /stop: confirm, then delete the file and hide the keyboard
+**Decision:** `/stop` is listed in the command menu. It replies with a question and two inline buttons, «Так, зупинити» and «Скасувати».
+- **Confirm:** deletes the user's uploaded Excel file, deletes the question, and sends a goodbye message that removes the reply keyboard.
+- **Cancel:** edits the question to say "cancelled", which also removes the buttons.
+- `/start` brings the keyboard back. So does any later reply, since every reply carries it.
+
+**Why:**
+- Deleting the file cannot be undone, so one accidental tap in the menu must not do it.
+- Inline buttons keep the confirmation stateless. The choice comes back in the button press (`callback_data`), so the bot does not have to remember that it asked, which it would forget when the service sleeps.
+- A reply keyboard can only be removed by sending a new message, so the goodbye is a new message, not an edit.
+
+Every button press is acknowledged with `answerCallbackQuery` first, or the user's client keeps showing a spinner on the button. Presses from users outside the whitelist are acknowledged and ignored.
+
+### Blocking the bot deletes the user's file
+**Decision:** When a user blocks the bot (Telegram's "Stop bot" / "Block"), Telegram sends a `my_chat_member` update in which the bot's status becomes `kicked`. The bot then deletes that user's uploaded file. It sends no reply, since it cannot message a user who blocked it. Unblocking restores nothing, so the user has to upload again.
+**Why:** A user who blocks the bot has stopped using it, so their stock data should not stay on the server.
+
+**Webhook updates:** `setWebhook` now subscribes to `message`, `callback_query` and `my_chat_member`. Telegram sends only the update types listed in `allowed_updates`, so the webhook must be registered again (`npm run bot:webhook`) after deploying this.
+
+**Store:** `CatalogStore.remove` deletes the metadata first, then the data files. An interrupted removal leaves no catalog, never metadata pointing at a missing file.
+
 ### Parsing shares the decode queue
 **Decision:** Spreadsheet parsing, on upload and when a stored file is re-read after a restart, runs through the same serial queue as decoding.
 **Why:** Parsing a large workbook is CPU-bound and holds the whole file in memory, like decoding an image. One job at a time keeps peak memory flat.
@@ -219,7 +240,7 @@ A crash at any point leaves either the old file or the new one in use, never a h
 - `npm run test:bot` runs the `node:test` suites in `bot/*.test.ts`:
   - config validation
   - formatting and splitting
-  - handler routing with a fake Telegram client: uploads, single photos, albums, and replies with and without a file
+  - handler routing with a fake Telegram client: uploads, single photos, albums, replies with and without a file, `/stop` with its buttons, and the user blocking the bot
   - spreadsheet parsing (xlsx, xls, UTF-8 and Windows-1251 CSV), SN matching, and the result workbook
   - the file-based catalog store, in a temporary directory
   - album collection

@@ -51,9 +51,35 @@ export interface TgMessage {
   readonly media_group_id?: string;
 }
 
+/** A press on an inline keyboard button. */
+export interface TgCallbackQuery {
+  readonly id: string;
+  readonly from: TgUser;
+  /** The message the button was attached to; absent if it is too old. */
+  readonly message?: TgMessage;
+  readonly data?: string;
+}
+
+export interface TgChatMember {
+  /** `kicked` for the bot itself means the user blocked it. */
+  readonly status: "creator" | "administrator" | "member" | "restricted" | "left" | "kicked";
+  readonly user: TgUser;
+}
+
+/** The bot's own membership changed; in a private chat: the user blocked or unblocked it. */
+export interface TgChatMemberUpdated {
+  readonly chat: TgChat;
+  readonly from: TgUser;
+  readonly date: number;
+  readonly old_chat_member: TgChatMember;
+  readonly new_chat_member: TgChatMember;
+}
+
 export interface TgUpdate {
   readonly update_id: number;
   readonly message?: TgMessage;
+  readonly callback_query?: TgCallbackQuery;
+  readonly my_chat_member?: TgChatMemberUpdated;
 }
 
 export interface TgFile {
@@ -91,13 +117,34 @@ export interface ReplyKeyboardMarkup {
   readonly is_persistent?: boolean;
 }
 
+/** Removes a custom keyboard. */
+export interface ReplyKeyboardRemove {
+  readonly remove_keyboard: true;
+}
+
+/** Buttons under a message; a press sends a callback query with the button's data. */
+export interface InlineKeyboardMarkup {
+  readonly inline_keyboard: readonly (readonly { readonly text: string; readonly callback_data: string }[])[];
+}
+
+export type ReplyMarkup = ReplyKeyboardMarkup | ReplyKeyboardRemove | InlineKeyboardMarkup;
+
+export interface EditMessageTextParams {
+  readonly chat_id: number;
+  readonly message_id: number;
+  readonly text: string;
+  readonly parse_mode?: "HTML";
+  /** Omit to remove the message's inline buttons. */
+  readonly reply_markup?: InlineKeyboardMarkup;
+}
+
 export interface SendMessageParams {
   readonly chat_id: number;
   readonly text: string;
   readonly parse_mode?: "HTML";
   readonly reply_parameters?: ReplyParameters;
   readonly link_preview_options?: { readonly is_disabled: boolean };
-  readonly reply_markup?: ReplyKeyboardMarkup;
+  readonly reply_markup?: ReplyMarkup;
 }
 
 export interface SendDocumentParams {
@@ -149,6 +196,12 @@ export interface TelegramClient {
   /** Uploads a file to the chat. */
   sendDocument(params: SendDocumentParams): Promise<void>;
   sendChatAction(chatId: number, action: "typing" | "upload_document"): Promise<void>;
+  /** Replaces the text of a message the bot sent, removing its inline buttons unless new ones are given. */
+  editMessageText(params: EditMessageTextParams): Promise<void>;
+  /** Deletes a message the bot sent (possible for 48 hours). */
+  deleteMessage(chatId: number, messageId: number): Promise<void>;
+  /** Acknowledges a button press, so the client stops showing a progress indicator. */
+  answerCallbackQuery(callbackQueryId: string): Promise<void>;
   /** Downloads a file by `file_id`. */
   downloadFile(fileId: string): Promise<Uint8Array>;
 }
@@ -190,6 +243,18 @@ export class TelegramBotApi implements TelegramClient {
 
   async sendChatAction(chatId: number, action: "typing" | "upload_document"): Promise<void> {
     await this.#call("sendChatAction", { chat_id: chatId, action });
+  }
+
+  async editMessageText(params: EditMessageTextParams): Promise<void> {
+    await this.#call("editMessageText", params);
+  }
+
+  async deleteMessage(chatId: number, messageId: number): Promise<void> {
+    await this.#call("deleteMessage", { chat_id: chatId, message_id: messageId });
+  }
+
+  async answerCallbackQuery(callbackQueryId: string): Promise<void> {
+    await this.#call("answerCallbackQuery", { callback_query_id: callbackQueryId });
   }
 
   async downloadFile(fileId: string): Promise<Uint8Array> {

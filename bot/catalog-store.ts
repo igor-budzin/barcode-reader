@@ -9,7 +9,9 @@
  *
  * A new upload is written under a new name and becomes current only when
  * the metadata is renamed into place, so a crash mid-upload leaves the
- * previous file in use. Older files are deleted afterwards.
+ * previous file in use. Older files are deleted afterwards. Removal works the
+ * other way round: the metadata goes first, so a half-finished removal
+ * leaves no catalog rather than a broken one.
  */
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -41,6 +43,8 @@ export interface CatalogStore {
   get(userId: number): Promise<StoredCatalog | undefined>;
   /** Makes `file` (already parsed into `catalog`) the user's catalog, replacing any previous one. */
   save(userId: number, file: UploadedFile, catalog: Catalog): Promise<StoredCatalog>;
+  /** Deletes the user's catalog. Resolves `true` if there was one. */
+  remove(userId: number): Promise<boolean>;
 }
 
 /** The stored metadata is unreadable: the file was edited by hand or written by another version. */
@@ -104,6 +108,24 @@ export function createFileCatalogStore(options: FileCatalogStoreOptions): Catalo
       await removeOlderFiles(dir, userId, meta.storedFile);
       return stored;
     },
+
+    async remove(userId) {
+      cache.delete(userId);
+      let existed = true;
+      try {
+        await rm(metaPath(userId));
+      } catch (err) {
+        if (!isNotFound(err)) throw err;
+        existed = false;
+      }
+      try {
+        await removeOlderFiles(dir, userId, undefined);
+      } catch (err) {
+        // Nothing was ever uploaded, so the directory does not exist.
+        if (!isNotFound(err)) throw err;
+      }
+      return existed;
+    },
   };
 }
 
@@ -114,7 +136,8 @@ async function writeAtomically(path: string, data: Uint8Array | string): Promise
   await rename(tmp, path);
 }
 
-async function removeOlderFiles(dir: string, userId: number, keep: string): Promise<void> {
+/** Deletes the user's stored files, except `keep`. */
+async function removeOlderFiles(dir: string, userId: number, keep: string | undefined): Promise<void> {
   const prefix = `${userId}-`;
   for (const name of await readdir(dir)) {
     if (name.startsWith(prefix) && name !== keep) await rm(join(dir, name), { force: true });

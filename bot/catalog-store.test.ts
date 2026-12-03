@@ -52,6 +52,24 @@ describe("createFileCatalogStore", () => {
     assert.equal((await store().get(USER))?.catalog.rows[0].sn, "NEW");
   });
 
+  it("removes a user's file and metadata, and reports whether there was one", async () => {
+    const s = store();
+    const { file, catalog } = upload("SN\nA\n");
+    await s.save(USER, file, catalog);
+    const other = upload("SN\nB\n");
+    await s.save(222, other.file, other.catalog);
+
+    assert.equal(await s.remove(USER), true);
+    assert.equal(await s.get(USER), undefined);
+    assert.equal(await store().get(USER), undefined);
+    assert.ok((await readdir(dir)).every((name) => name.startsWith("222")));
+    assert.equal(await s.remove(USER), false);
+  });
+
+  it("removes nothing when nothing was ever uploaded", async () => {
+    assert.equal(await store().remove(USER), false);
+  });
+
   it("keeps users apart", async () => {
     const s = store();
     const a = upload("SN\nA\n");

@@ -8,14 +8,30 @@ import {
   NOTHING_FOUND_TEXT,
   NOT_AN_IMAGE_TEXT,
   NO_CATALOG_WARNING,
+  STOP_CANCELLED_TEXT,
   TOO_LARGE_TEXT,
   UNSUPPORTED_IMAGE_TEXT,
   UPLOAD_BUTTON_TEXT,
 } from "./format";
-import { MAIN_KEYBOARD, createBot, imageSource, resultFileName, type HandlerDeps } from "./handler";
+import {
+  MAIN_KEYBOARD,
+  STOP_CANCEL_DATA,
+  STOP_CONFIRM_DATA,
+  createBot,
+  imageSource,
+  resultFileName,
+  type HandlerDeps,
+} from "./handler";
 import { UnsupportedImageError } from "./image";
 import { PHOTO_COLUMN_HEADER, parseCatalog, type Catalog } from "./spreadsheet";
-import type { SendDocumentParams, SendMessageParams, TelegramClient, TgMessage, TgUpdate } from "./telegram";
+import type {
+  EditMessageTextParams,
+  SendDocumentParams,
+  SendMessageParams,
+  TelegramClient,
+  TgMessage,
+  TgUpdate,
+} from "./telegram";
 import * as XLSX from "xlsx";
 
 const ALLOWED = 111;
@@ -55,6 +71,7 @@ function memoryStore(initial?: Catalog): CatalogStore & { saved: string[] } {
       stored.set(userId, entry);
       return entry;
     },
+    remove: async (userId) => stored.delete(userId),
   };
 }
 
@@ -72,6 +89,9 @@ function setup(options: SetupOptions = {}) {
   const documents: SendDocumentParams[] = [];
   const downloads: string[] = [];
   const errors: string[] = [];
+  const edits: EditMessageTextParams[] = [];
+  const deleted: number[] = [];
+  const answered: string[] = [];
   const telegram: TelegramClient = {
     sendMessage: async (params) => {
       sent.push(params);
@@ -84,6 +104,15 @@ function setup(options: SetupOptions = {}) {
       downloads.push(fileId);
       onDownload?.(fileId);
       return file;
+    },
+    editMessageText: async (params) => {
+      edits.push(params);
+    },
+    deleteMessage: async (_chatId, messageId) => {
+      deleted.push(messageId);
+    },
+    answerCallbackQuery: async (id) => {
+      answered.push(id);
     },
   };
   const catalogs = memoryStore(catalog);
@@ -105,6 +134,9 @@ function setup(options: SetupOptions = {}) {
     documents,
     downloads,
     errors,
+    edits,
+    deleted,
+    answered,
     catalogs,
     texts: () => sent.map((s) => s.text),
   };
@@ -401,5 +433,99 @@ describe("resultFileName", () => {
 describe("imageSource", () => {
   it("returns none for a text message", () => {
     assert.deepEqual(imageSource(message({ text: "x" }).message!), { kind: "none" });
+  });
+});
+
+describe("/stop", () => {
+  const CONFIRM_MESSAGE_ID = 50;
+  const press = (data: string, fromId = ALLOWED): TgUpdate => ({
+    update_id: 2,
+    callback_query: {
+      id: "q1",
+      from: { id: fromId, is_bot: false, first_name: "Test" },
+      data,
+      message: { message_id: CONFIRM_MESSAGE_ID, chat: { id: fromId, type: "private" }, date: 0 },
+    },
+  });
+
+  it("asks for confirmation with inline buttons, naming the file", async () => {
+    const t = setup({ catalog: CATALOG });
+    await t.handle(message({ text: "/stop" }));
+    assert.match(t.texts()[0], /Зупинити бота\?/);
+    assert.match(t.texts()[0], /<b>catalog\.csv<\/b> буде видалено/);
+    const markup = t.sent[0].reply_markup;
+    assert.ok(markup && "inline_keyboard" in markup);
+    assert.deepEqual(
+      markup.inline_keyboard[0].map((b) => b.callback_data),
+      [STOP_CONFIRM_DATA, STOP_CANCEL_DATA],
+    );
+    assert.ok(await t.catalogs.get(ALLOWED), "nothing is deleted before confirmation");
+  });
+
+  it("accepts the /stop@BotName form", async () => {
+    const t = setup();
+    await t.handle(message({ text: "/stop@barcode_bot" }));
+    assert.match(t.texts()[0], /Зупинити бота\?/);
+    assert.match(t.texts()[0], /видаляти нічого/);
+  });
+
+  it("on confirm: deletes the file, drops the question and hides the keyboard", async () => {
+    const t = setup({ catalog: CATALOG });
+    await t.handle(press(STOP_CONFIRM_DATA));
+    assert.deepEqual(t.answered, ["q1"]);
+    assert.equal(await t.catalogs.get(ALLOWED), undefined);
+    assert.deepEqual(t.deleted, [CONFIRM_MESSAGE_ID]);
+    assert.match(t.texts()[0], /Бота зупинено\. Ваш Excel-файл видалено\./);
+    assert.deepEqual(t.sent[0].reply_markup, { remove_keyboard: true });
+  });
+
+  it("on cancel: keeps the file and replaces the question", async () => {
+    const t = setup({ catalog: CATALOG });
+    await t.handle(press(STOP_CANCEL_DATA));
+    assert.deepEqual(t.answered, ["q1"]);
+    assert.ok(await t.catalogs.get(ALLOWED));
+    assert.deepEqual(t.edits, [{ chat_id: ALLOWED, message_id: CONFIRM_MESSAGE_ID, text: STOP_CANCELLED_TEXT }]);
+    assert.equal(t.sent.length, 0);
+  });
+
+  it("ignores presses from users outside the whitelist, but acknowledges them", async () => {
+    const t = setup({ catalog: CATALOG });
+    await t.handle(press(STOP_CONFIRM_DATA, STRANGER));
+    assert.deepEqual(t.answered, ["q1"]);
+    assert.equal(t.sent.length + t.edits.length + t.deleted.length, 0);
+  });
+
+  it("brings the keyboard back on /start", async () => {
+    const t = setup();
+    await t.handle(press(STOP_CONFIRM_DATA));
+    await t.handle(message({ text: "/start" }));
+    assert.deepEqual(t.sent[1].reply_markup, MAIN_KEYBOARD);
+  });
+});
+
+describe("user blocks the bot", () => {
+  const membership = (status: "kicked" | "member", chatType: "private" | "group" = "private"): TgUpdate => ({
+    update_id: 3,
+    my_chat_member: {
+      chat: { id: ALLOWED, type: chatType },
+      from: { id: ALLOWED, is_bot: false, first_name: "Test" },
+      date: 0,
+      old_chat_member: { status: "member", user: { id: 1, is_bot: true, first_name: "Bot" } },
+      new_chat_member: { status, user: { id: 1, is_bot: true, first_name: "Bot" } },
+    },
+  });
+
+  it("deletes the user's file silently", async () => {
+    const t = setup({ catalog: CATALOG });
+    await t.handle(membership("kicked"));
+    assert.equal(await t.catalogs.get(ALLOWED), undefined);
+    assert.equal(t.sent.length, 0);
+  });
+
+  it("keeps the file on unblock and in group chats", async () => {
+    const t = setup({ catalog: CATALOG });
+    await t.handle(membership("member"));
+    await t.handle(membership("kicked", "group"));
+    assert.ok(await t.catalogs.get(ALLOWED));
   });
 });

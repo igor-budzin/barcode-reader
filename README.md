@@ -47,6 +47,7 @@ Users send the bot a photo or an image file. It replies with every barcode found
   - A single photo is answered with the matching row(s): SN first, then every other cell.
   - An album (several photos sent at once) is answered with an `.xlsx` of the matched rows: SN first, then the other columns, then the photo number.
   - Until a file is uploaded, the bot shows a warning and then the decoded codes as usual.
+- **/stop** asks for confirmation with buttons, then deletes the user's Excel file and hides the upload button. `/start` brings the button back. Blocking the bot in Telegram also deletes the user's file.
 - It runs the same decoder as the web UI (all passes, deep scan on), on the server.
 - Only whitelisted Telegram users can use it. Anyone else is told their user ID, so they can ask for access.
 - The bot code is in `bot/`. For the architecture and the reasons behind each choice (webhook, Railway Serverless vs Cloudflare Workers, sharp, access control), see [docs/telegram-bot.md](docs/telegram-bot.md).
@@ -88,7 +89,7 @@ npm run bot:webhook -- https://<tunnel-host>  # point Telegram at the tunnel
    npm run bot:webhook -- https://<service>.up.railway.app
    npm run bot:webhook -- --info     # check: pending updates, last error
    ```
-   This also sets the bot's command menu and its description, the text a new user sees above the **Start** button. Repeat it if the domain, the secret or those texts change.
+   This also sets the bot's command menu and its description, the text a new user sees above the **Start** button. Repeat it if the domain, the secret, those texts or the subscribed update types change.
 
 **Add a user:** ask them to message the bot. It replies with their ID. Add that ID to `ALLOWED_USER_IDS`; Railway redeploys automatically.
 

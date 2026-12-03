@@ -32,13 +32,15 @@ async function main(): Promise<void> {
     await api.setWebhook({
       url,
       secret_token: webhookSecret,
-      allowed_updates: ["message"],
+      // callback_query: the /stop confirmation buttons; my_chat_member: the user blocking the bot.
+      allowed_updates: ["message", "callback_query", "my_chat_member"],
       // The server decodes one image at a time; more parallel calls would only queue.
       max_connections: 1,
     });
     await api.setMyCommands([
       { command: "start", description: "Як користуватися ботом" },
       { command: "help", description: "Підказки щодо фото" },
+      { command: "stop", description: "Зупинити бота й видалити Excel-файл" },
     ]);
     await api.setMyDescription(BOT_DESCRIPTION);
     await api.setMyShortDescription(BOT_SHORT_DESCRIPTION);

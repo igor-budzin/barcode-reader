@@ -49,6 +49,8 @@ export const HELP_TEXT = [
   `<b>Пошук в Excel.</b> Натисніть «${UPLOAD_BUTTON_TEXT}» і надішліть таблицю зі стовпцем <b>SN</b>. Тоді на фото я відповім рядком з таблиці, а на альбом з кількох фото — Excel-файлом зі знайденими рядками.`,
   "",
   "Порада: надсилайте зображення <b>як файл</b> (📎 → Файл). Звичайні фото Telegram стискає, і дрібні штрихкоди можуть не прочитатися.",
+  "",
+  "/stop — зупинити бота й видалити свій Excel-файл.",
 ].join("\n");
 
 export const NOTHING_FOUND_TEXT = [
@@ -237,3 +239,29 @@ export function albumCaption(rows: number, matchedPhotos: number, totalPhotos: n
   if (failedPhotos > 0) lines.push(`Не вдалося обробити фото: ${failedPhotos}`);
   return lines.join("\n");
 }
+
+// ---------------------------------------------------------------------------
+// /stop
+// ---------------------------------------------------------------------------
+
+export const STOP_CONFIRM_BUTTON_TEXT = "Так, зупинити";
+export const STOP_CANCEL_BUTTON_TEXT = "Скасувати";
+
+/** Asks to confirm /stop, naming what will be deleted. */
+export function stopConfirmText(current: CatalogMeta | undefined): string {
+  const effect = current
+    ? `Ваш Excel-файл <b>${escapeHtml(current.fileName)}</b> буде видалено, а кнопку «${UPLOAD_BUTTON_TEXT}» — приховано.`
+    : `Кнопку «${UPLOAD_BUTTON_TEXT}» буде приховано. Excel-файл не завантажено, тож видаляти нічого.`;
+  return `<b>Зупинити бота?</b>\n\n${effect}`;
+}
+
+/** After a confirmed /stop. */
+export function stoppedText(fileDeleted: boolean): string {
+  return [
+    `⏹ Бота зупинено.${fileDeleted ? " Ваш Excel-файл видалено." : ""}`,
+    "",
+    "Щоб почати знову, надішліть /start.",
+  ].join("\n");
+}
+
+export const STOP_CANCELLED_TEXT = "Скасовано. Усе працює як раніше.";

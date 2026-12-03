@@ -1,6 +1,7 @@
 /**
  * Routes Telegram updates: access check, commands, spreadsheet uploads,
- * single photos and albums.
+ * single photos and albums, the /stop confirmation buttons, and the user
+ * blocking the bot.
  *
  * Dependencies are injected so tests can run the routing with a fake
  * Telegram client, decoder and catalog store.
@@ -13,6 +14,9 @@ import {
   HELP_TEXT,
   NOT_AN_IMAGE_TEXT,
   NO_CATALOG_WARNING,
+  STOP_CANCELLED_TEXT,
+  STOP_CANCEL_BUTTON_TEXT,
+  STOP_CONFIRM_BUTTON_TEXT,
   TOO_LARGE_TEXT,
   UNSUPPORTED_IMAGE_TEXT,
   UPLOAD_BUTTON_TEXT,
@@ -24,6 +28,8 @@ import {
   formatResults,
   notInCatalogText,
   spreadsheetErrorText,
+  stopConfirmText,
+  stoppedText,
   uploadPromptText,
   uploadedText,
   type AlbumPhotoResult,
@@ -40,7 +46,17 @@ import {
   findRows,
   spreadsheetFormat,
 } from "./spreadsheet";
-import { MAX_DOWNLOAD_BYTES, type ReplyKeyboardMarkup, type TelegramClient, type TgMessage, type TgUpdate } from "./telegram";
+import {
+  MAX_DOWNLOAD_BYTES,
+  type InlineKeyboardMarkup,
+  type ReplyKeyboardMarkup,
+  type ReplyMarkup,
+  type TelegramClient,
+  type TgCallbackQuery,
+  type TgChatMemberUpdated,
+  type TgMessage,
+  type TgUpdate,
+} from "./telegram";
 
 export interface Logger {
   info(message: string, fields?: Record<string, unknown>): void;
@@ -83,6 +99,22 @@ export const MAIN_KEYBOARD: ReplyKeyboardMarkup = {
   is_persistent: true,
 };
 
+/** `/stop`, also in the `/stop@BotName` form that command menus can send. */
+const STOP_COMMAND = /^\/stop(@\w+)?$/;
+
+/** `callback_data` of the /stop confirmation buttons. */
+export const STOP_CONFIRM_DATA = "stop:confirm";
+export const STOP_CANCEL_DATA = "stop:cancel";
+
+const STOP_CONFIRM_KEYBOARD: InlineKeyboardMarkup = {
+  inline_keyboard: [
+    [
+      { text: STOP_CONFIRM_BUTTON_TEXT, callback_data: STOP_CONFIRM_DATA },
+      { text: STOP_CANCEL_BUTTON_TEXT, callback_data: STOP_CANCEL_DATA },
+    ],
+  ],
+};
+
 /** The image a message carries, if any. */
 type ImageSource =
   | { readonly kind: "image"; readonly fileId: string; readonly size: number | undefined }
@@ -102,7 +134,8 @@ type PhotoOutcome =
   | { readonly kind: "decoded"; readonly results: readonly Found[] }
   | { readonly kind: "failed"; readonly text: string };
 
-type Reply = (text: string) => Promise<void>;
+/** Replies to a message; the main keyboard is attached unless other markup is given. */
+type Reply = (text: string, markup?: ReplyMarkup) => Promise<void>;
 
 export function createBot(deps: HandlerDeps): Bot {
   const { telegram, log } = deps;
@@ -110,14 +143,14 @@ export function createBot(deps: HandlerDeps): Bot {
 
   const replyTo =
     (chatId: number, messageId: number): Reply =>
-    (text) =>
+    (text, markup = MAIN_KEYBOARD) =>
       telegram.sendMessage({
         chat_id: chatId,
         text,
         parse_mode: "HTML",
         reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
         link_preview_options: { is_disabled: true },
-        reply_markup: MAIN_KEYBOARD,
+        reply_markup: markup,
       });
 
   // Shows "typing…" while work runs. Cosmetic: never fail on it.
@@ -129,6 +162,9 @@ export function createBot(deps: HandlerDeps): Bot {
   );
 
   async function handleUpdate(update: TgUpdate): Promise<void> {
+    if (update.callback_query) return handleButtonPress(update.callback_query);
+    if (update.my_chat_member) return handleMembership(update.my_chat_member);
+
     const message = update.message;
     // Only direct chats: in groups the bot would answer other people's photos.
     if (!message?.from || message.chat.type !== "private") return;
@@ -145,6 +181,10 @@ export function createBot(deps: HandlerDeps): Bot {
 
     if (message.text === UPLOAD_BUTTON_TEXT) {
       await reply(uploadPromptText(await currentCatalog(userId)));
+      return;
+    }
+    if (message.text !== undefined && STOP_COMMAND.test(message.text)) {
+      await reply(stopConfirmText((await currentCatalog(userId))?.meta), STOP_CONFIRM_KEYBOARD);
       return;
     }
 
@@ -174,6 +214,43 @@ export function createBot(deps: HandlerDeps): Bot {
       return;
     }
     await handlePhoto(chatId, userId, source.fileId, source.size, reply);
+  }
+
+  /** The /stop confirmation buttons. */
+  async function handleButtonPress(query: TgCallbackQuery): Promise<void> {
+    // Always acknowledge first, or the client shows a spinner on the button.
+    await telegram.answerCallbackQuery(query.id).catch(() => undefined);
+    const message = query.message;
+    if (!message || message.chat.type !== "private" || !deps.allowedUserIds.has(query.from.id)) return;
+    const chatId = message.chat.id;
+    const userId = query.from.id;
+
+    if (query.data === STOP_CANCEL_DATA) {
+      // Editing without reply_markup also removes the buttons.
+      await telegram.editMessageText({ chat_id: chatId, message_id: message.message_id, text: STOP_CANCELLED_TEXT });
+      return;
+    }
+    if (query.data !== STOP_CONFIRM_DATA) return;
+
+    const fileDeleted = await deps.catalogs.remove(userId);
+    log.info("stopped", { userId, fileDeleted });
+    // The question is answered; drop it. Fails only for messages over 48 hours old, which is harmless.
+    await telegram.deleteMessage(chatId, message.message_id).catch(() => undefined);
+    // A reply keyboard can only be removed by a new message, not by editing one.
+    await telegram.sendMessage({
+      chat_id: chatId,
+      text: stoppedText(fileDeleted),
+      parse_mode: "HTML",
+      reply_markup: { remove_keyboard: true },
+    });
+  }
+
+  /** The user blocked the bot ("Stop bot" in Telegram): their uploaded file is deleted. */
+  async function handleMembership(change: TgChatMemberUpdated): Promise<void> {
+    if (change.chat.type !== "private" || change.new_chat_member.status !== "kicked") return;
+    const userId = change.from.id;
+    const fileDeleted = await deps.catalogs.remove(userId);
+    log.info("blocked by user", { userId, fileDeleted });
   }
 
   /** A catalog that cannot be loaded is logged and treated as missing, so decoding still works. */
