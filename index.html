@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Зчитувач штрихкодів</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 2h1v12H1zM3 2h2v12H3zM6 2h1v12H6zM8 2h3v12H8zM12 2h1v12h-1zM14 2h1v12h-1z'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>Зчитувач штрихкодів</h1>
+      <p class="subtitle">Знаходить і розпізнає штрихкоди на фото. Усе працює у вашому браузері — зображення нікуди не надсилаються.</p>
+    </header>
+
+    <main>
+      <section id="dropzone" class="dropzone" tabindex="0" aria-label="Додати зображення">
+        <svg class="dropzone-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h1v14H3zm2 0h2v14H5zm3 0h1v14H8zm2 0h3v14h-3zm4 0h1v14h-1zm2 0h1v14h-1zm2 0h3v14h-3z"/></svg>
+        <p class="dropzone-title">Перетягніть зображення сюди, вставте через <kbd>Ctrl</kbd>+<kbd>V</kbd> або</p>
+        <label class="button primary">
+          Вибрати зображення
+          <input id="file-input" type="file" accept="image/*" multiple hidden />
+        </label>
+        <p class="dropzone-hint">JPEG, PNG, WebP та інші формати, які відкриває ваш браузер. Можна вибрати кілька файлів одразу.</p>
+      </section>
+
+      <div class="toolbar">
+        <label class="toggle" title="Виконати всі проходи розпізнавання та об’єднати результати. Знаходить більше штрихкодів на одному фото, але працює повільніше.">
+          <input id="deep-scan" type="checkbox" checked />
+          Глибоке сканування
+        </label>
+        <span id="summary" class="summary" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button id="copy-all" class="button" disabled>Копіювати все</button>
+        <button id="export-csv" class="button" disabled>Експорт CSV</button>
+        <button id="clear" class="button" disabled>Очистити</button>
+      </div>
+
+      <section id="results" class="results" aria-live="polite"></section>
+    </main>
+
+    <div id="drag-overlay" class="drag-overlay" hidden>Відпустіть, щоб розпізнати зображення</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

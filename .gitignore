@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.playwright-mcp/
+.omc/
+.env
+uploads/
+imgs/

@@ -1,0 +1,36 @@
+{
+  "name": "barcode-reader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Find and decode barcodes in still images, in the browser or via a Telegram bot.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test:samples": "tsx scripts/test-samples.ts",
+    "test": "tsx scripts/test-samples.ts",
+    "start": "node --import tsx bot/server.ts",
+    "bot": "node --env-file-if-exists=.env --import tsx bot/server.ts",
+    "bot:webhook": "node --env-file-if-exists=.env --import tsx scripts/set-webhook.ts",
+    "test:bot": "tsx --test bot/**/*.test.ts",
+    "make:test-catalogs": "tsx scripts/make-test-catalogs.ts"
+  },
+  "dependencies": {
+    "sharp": "^0.35.6",
+    "tsx": "^4.23.15",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "zxing-wasm": "^3.1.8"
+  },
+  "devDependencies": {
+    "@types/jpeg-js": "^0.3.0",
+    "@types/node": "^26.6.11",
+    "jpeg-js": "^0.4.4",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "engines": {
+    "node": ">=22.9"
+  }
+}
