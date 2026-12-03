@@ -88,7 +88,7 @@ npm run bot:webhook -- https://<tunnel-host>  # point Telegram at the tunnel
    npm run bot:webhook -- https://<service>.up.railway.app
    npm run bot:webhook -- --info     # check: pending updates, last error
    ```
-   Repeat this only if the domain or the secret changes.
+   This also sets the bot's command menu and its description, the text a new user sees above the **Start** button. Repeat it if the domain, the secret or those texts change.
 
 **Add a user:** ask them to message the bot. It replies with their ID. Add that ID to `ALLOWED_USER_IDS`; Railway redeploys automatically.
 

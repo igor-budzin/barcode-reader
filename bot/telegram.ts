@@ -223,6 +223,16 @@ export class TelegramBotApi implements TelegramClient {
     await this.#call("setMyCommands", { commands });
   }
 
+  /** Text shown in an empty chat with the bot, above the Start button. Plain text, up to 512 characters. */
+  async setMyDescription(description: string): Promise<void> {
+    await this.#call("setMyDescription", { description });
+  }
+
+  /** Text shown on the bot's profile and with shared links. Plain text, up to 120 characters. */
+  async setMyShortDescription(shortDescription: string): Promise<void> {
+    await this.#call("setMyShortDescription", { short_description: shortDescription });
+  }
+
   /** Calls a Bot API method with a JSON body, or a multipart body when `params` is `FormData`. */
   async #call<T = true>(method: string, params: object | FormData): Promise<T> {
     // fetch sets the multipart content type, with its boundary, itself.

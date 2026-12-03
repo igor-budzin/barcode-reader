@@ -18,6 +18,29 @@ export function escapeHtml(text: string): string {
 /** Text of the reply-keyboard button; a tap sends exactly this text. */
 export const UPLOAD_BUTTON_TEXT = "📤 Завантажити Excel";
 
+/** Telegram's limits for the texts below. */
+export const MAX_DESCRIPTION_LENGTH = 512;
+export const MAX_SHORT_DESCRIPTION_LENGTH = 120;
+
+/**
+ * Shown in the empty chat when someone opens the bot for the first time,
+ * above Telegram's Start button. A bot cannot message a user before they
+ * tap Start, so this is the only first-visit text. Plain text, no HTML.
+ */
+export const BOT_DESCRIPTION = [
+  "Зчитую штрихкоди з фото (Code 128, EAN, QR, DataMatrix та інші) і шукаю їх у вашій Excel-таблиці.",
+  "",
+  "Як почати:",
+  "1. Натисніть «Почати» внизу.",
+  "2. Надішліть фото зі штрихкодом — відповім його вмістом.",
+  `3. Щоб шукати коди в таблиці, натисніть «${UPLOAD_BUTTON_TEXT}» і надішліть файл .xlsx, .xls або .csv зі стовпцем SN.`,
+  "",
+  "Доступ — лише для дозволених користувачів.",
+].join("\n");
+
+/** Shown on the bot's profile and when its link is shared. Plain text. */
+export const BOT_SHORT_DESCRIPTION = "Зчитую штрихкоди з фото та шукаю їх в Excel-таблиці за стовпцем SN.";
+
 export const HELP_TEXT = [
   "<b>Зчитувач штрихкодів</b>",
   "",

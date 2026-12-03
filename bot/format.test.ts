@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Found } from "../src/decode";
-import { MAX_MESSAGE_LENGTH, NOTHING_FOUND_TEXT, escapeHtml, formatResults, splitMessage } from "./format";
+import {
+  BOT_DESCRIPTION,
+  BOT_SHORT_DESCRIPTION,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_MESSAGE_LENGTH,
+  MAX_SHORT_DESCRIPTION_LENGTH,
+  NOTHING_FOUND_TEXT,
+  escapeHtml,
+  formatResults,
+  splitMessage,
+} from "./format";
 
 const found = (text: string, format = "Code128"): Found => ({
   text,
@@ -66,5 +76,13 @@ describe("splitMessage", () => {
   it("does not leave a cut entity", () => {
     const [only] = splitMessage([`${"x".repeat(15)}&amp;&amp;`], 20);
     assert.doesNotMatch(only, /&[a-z]*\s…$/);
+  });
+});
+
+describe("bot descriptions", () => {
+  it("fit Telegram's limits and contain no HTML (they are plain text)", () => {
+    assert.ok(BOT_DESCRIPTION.length <= MAX_DESCRIPTION_LENGTH, `${BOT_DESCRIPTION.length} chars`);
+    assert.ok(BOT_SHORT_DESCRIPTION.length <= MAX_SHORT_DESCRIPTION_LENGTH, `${BOT_SHORT_DESCRIPTION.length} chars`);
+    assert.doesNotMatch(BOT_DESCRIPTION + BOT_SHORT_DESCRIPTION, /<\/?[a-z]/);
   });
 });

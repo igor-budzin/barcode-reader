@@ -35,7 +35,7 @@ Excel lookup (per user):
 | `bot/format.ts` | Ukrainian reply texts, HTML escaping, splitting at the 4096-character limit. |
 | `bot/queue.ts` | Runs decodes and spreadsheet parsing one at a time. |
 | `src/zxing-node.ts` | zxing wasm setup for Node, shared with `scripts/test-samples.ts`. |
-| `scripts/set-webhook.ts` | Registers the webhook URL, secret and command menu. |
+| `scripts/set-webhook.ts` | Registers the webhook URL, secret, command menu and the bot's descriptions. |
 
 ## Decisions
 
@@ -96,7 +96,7 @@ HEIC is not supported by sharp's prebuilt binaries. iPhone users should send HEI
 **Why:** A chat reply is not interactive, so a second of extra work is barely noticed. It finds more codes in photos with several labels, and the user cannot retry with a "deep" toggle the way they can in the web UI.
 
 ### No bot framework; minimal Bot API client
-**Decision:** `bot/telegram.ts` wraps the 8 Bot API methods the bot uses over `fetch`, with types for only the fields it reads. `sendDocument` posts `multipart/form-data` built with the global `FormData`; every other method posts JSON.
+**Decision:** `bot/telegram.ts` wraps the 10 Bot API methods the bot uses over `fetch`, with types for only the fields it reads. `sendDocument` posts `multipart/form-data` built with the global `FormData`; every other method posts JSON.
 **Why:** A framework (grammY, Telegraf) would add a dependency and its own update model for very little gain at this size. A small client is easy to read and to fake in tests.
 
 ### Runtime: `node --import tsx`, no build step
@@ -111,6 +111,17 @@ HEIC is not supported by sharp's prebuilt binaries. iPhone users should send HEI
 - Putting part of the configuration in a file and part in the dashboard would make the file misleading.
 
 `npm start` holds the start command in the repo.
+
+### First visit: description above the Start button
+**Decision:** `npm run bot:webhook` also sets:
+- the bot's **description**: the text in an empty chat, above Telegram's Start button;
+- the **short description**: shown on the profile and with shared links.
+
+Both texts are in `bot/format.ts` and explain how to use the bot. The reply to `/start` carries the «📤 Завантажити Excel» keyboard, like every other reply.
+
+**Why:** The Bot API does not let a bot message a user who has not started it, so the bot cannot greet a new user on its own. The description is the only text a new user sees before tapping Start. Users never type `/start`: Telegram's Start button sends it for them.
+
+The texts live in the repo, not in @BotFather, so they are versioned with the code and stay in step with the button's name.
 
 ## Excel lookup
 

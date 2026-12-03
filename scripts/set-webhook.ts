@@ -1,5 +1,6 @@
 /**
- * Points the Telegram bot at the deployed webhook and sets its command menu.
+ * Points the Telegram bot at the deployed webhook and sets its command menu
+ * and its descriptions (the text a new user sees before tapping Start).
  * Run once per deployment URL (not on every deploy).
  *
  *   npm run bot:webhook -- https://your-service.up.railway.app
@@ -10,6 +11,7 @@
  * environment or a local .env file.
  */
 import { ConfigError, readTelegramCredentials } from "../bot/config";
+import { BOT_DESCRIPTION, BOT_SHORT_DESCRIPTION } from "../bot/format";
 import { WEBHOOK_PATH } from "../bot/http";
 import { TelegramApiError, TelegramBotApi } from "../bot/telegram";
 
@@ -38,6 +40,8 @@ async function main(): Promise<void> {
       { command: "start", description: "Як користуватися ботом" },
       { command: "help", description: "Підказки щодо фото" },
     ]);
+    await api.setMyDescription(BOT_DESCRIPTION);
+    await api.setMyShortDescription(BOT_SHORT_DESCRIPTION);
     console.log(`Webhook set to ${url}`);
   }
 
