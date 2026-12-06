@@ -7,7 +7,7 @@ import {
   HELP_TEXT,
   NOTHING_FOUND_TEXT,
   NOT_AN_IMAGE_TEXT,
-  NO_CATALOG_WARNING,
+  NO_CATALOG_NOTE,
   STOP_CANCELLED_TEXT,
   TOO_LARGE_TEXT,
   UNSUPPORTED_IMAGE_TEXT,
@@ -23,7 +23,7 @@ import {
   type HandlerDeps,
 } from "./handler";
 import { UnsupportedImageError } from "./image";
-import { PHOTO_COLUMN_HEADER, parseCatalog, type Catalog } from "./spreadsheet";
+import { PHOTO_COLUMN_HEADER, XLSX_MIME, parseCatalog, type Catalog } from "./spreadsheet";
 import type {
   EditMessageTextParams,
   SendDocumentParams,
@@ -142,6 +142,12 @@ function setup(options: SetupOptions = {}) {
   };
 }
 
+/** The cell rows of a sent result workbook, header first; empty cells are `null`. */
+function sheetRows(doc: SendDocumentParams): unknown[][] {
+  const book = XLSX.read(doc.document.bytes, { type: "array" });
+  return XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[book.SheetNames[0]], { header: 1, defval: null });
+}
+
 const code = (text: string): Found => ({
   text,
   format: "Code128",
@@ -188,9 +194,10 @@ describe("handleUpdate", () => {
       }),
     );
     assert.deepEqual(t.downloads, ["large"]);
-    assert.match(t.texts()[0], /803AF4A935B0/);
-    assert.equal(t.sent[0].reply_parameters?.message_id, 10);
-    assert.equal(t.sent[0].parse_mode, "HTML");
+    assert.equal(t.sent.length, 0);
+    assert.equal(t.documents[0].reply_parameters?.message_id, 10);
+    assert.equal(t.documents[0].parse_mode, "HTML");
+    assert.deepEqual(sheetRows(t.documents[0])[1], ["803AF4A935B0", null, null]);
   });
 
   it("decodes an image document (original quality)", async () => {
@@ -307,39 +314,53 @@ describe("Excel upload", () => {
 describe("single photo", () => {
   const photo = () => message({ photo: [{ file_id: "p", file_unique_id: "p", width: 1, height: 1 }] });
 
-  it("warns that no file is uploaded, then sends the codes as before", async () => {
-    const t = setup({ decode: async () => [code("NY3VKG400169")] });
+  it("without a file: sends an SN-only workbook, noting that no file is uploaded", async () => {
+    const t = setup({ decode: async () => [code("NY3VKG400169"), code("803AF4A935B0")] });
     await t.handle(photo());
-    assert.equal(t.texts()[0], NO_CATALOG_WARNING);
-    assert.match(t.texts()[1], /<code>NY3VKG400169<\/code>/);
+    assert.equal(t.sent.length, 0, "the note is in the caption, not a separate message");
+    assert.equal(t.documents.length, 1);
+    const doc = t.documents[0];
+    assert.match(doc.document.fileName, /^sn-\d{8}-\d{4}\.xlsx$/);
+    assert.equal(doc.document.mimeType, XLSX_MIME);
+    assert.deepEqual(doc.reply_markup, MAIN_KEYBOARD);
+    assert.match(doc.caption ?? "", /Зчитано штрихкодів: <b>2<\/b>/);
+    assert.ok(doc.caption?.endsWith(NO_CATALOG_NOTE));
+    assert.deepEqual(sheetRows(doc), [["SN"], ["NY3VKG400169"], ["803AF4A935B0"]]);
   });
 
-  it("replies with the matching row, SN first, matching case-insensitively", async () => {
+  it("with a file: matched rows in full, SN first, then the other codes with only their SN", async () => {
     const t = setup({ catalog: CATALOG, decode: async () => [code("803AF4A935B0"), code("ny3vkg400169")] });
     await t.handle(photo());
-    assert.equal(t.sent.length, 1);
-    const lines = t.texts()[0].split("\n");
-    assert.deepEqual(lines.slice(2), [
-      "<b>SN</b>: <code>NY3VKG400169</code>",
-      "<b>Model</b>: FiberHome switch",
-      "<b>Qty</b>: 1",
+    assert.equal(t.sent.length, 0);
+    const doc = t.documents[0];
+    assert.deepEqual(sheetRows(doc), [
+      ["SN", "Model", "Qty"],
+      ["NY3VKG400169", "FiberHome switch", "1"],
+      ["803AF4A935B0", null, null],
     ]);
+    assert.match(doc.caption ?? "", /Знайдено у вашій таблиці рядків: <b>1<\/b>/);
+    assert.match(doc.caption ?? "", /Немає у таблиці \(у файлі лише SN\): <b>1<\/b>/);
+    assert.doesNotMatch(doc.caption ?? "", /не завантажено/);
   });
 
-  it("returns every row of a duplicated SN", async () => {
+  it("returns every row of a duplicated SN, counting the code once", async () => {
     const t = setup({
       catalog: parseCatalog(csv("SN,Place\nA1,shelf 1\nA1,shelf 2\n"), "csv"),
       decode: async () => [code("A1")],
     });
     await t.handle(photo());
-    assert.match(t.texts()[0], /shelf 1[\s\S]*shelf 2/);
+    assert.deepEqual(sheetRows(t.documents[0]).slice(1), [
+      ["A1", "shelf 1"],
+      ["A1", "shelf 2"],
+    ]);
+    assert.match(t.documents[0].caption ?? "", /Зчитано штрихкодів: <b>1<\/b>/);
   });
 
-  it("lists the decoded codes when none is in the file", async () => {
-    const t = setup({ catalog: CATALOG, decode: async () => [code("UNKNOWN")] });
+  it("sends a text, not a file, when no code is read", async () => {
+    const t = setup();
     await t.handle(photo());
-    assert.match(t.texts()[0], /немає у файлі/);
-    assert.match(t.texts()[0], /<code>UNKNOWN<\/code>/);
+    assert.equal(t.documents.length, 0);
+    assert.deepEqual(t.texts(), [NOTHING_FOUND_TEXT]);
   });
 });
 
@@ -356,7 +377,7 @@ describe("album", () => {
     c: [code("24111805549"), code("NY3VKG400169")],
   };
 
-  /** Decodes by the last downloaded file, so each photo carries its own codes. */
+  /** Decodes by the last downloaded file, so each photo carries its own codes; "bad" fails. */
   function albumSetup(catalog?: Catalog) {
     let last = "";
     return setup({
@@ -364,36 +385,90 @@ describe("album", () => {
       onDownload: (fileId) => {
         last = fileId;
       },
-      decode: async () => codesByFile[last] ?? [],
+      decode: async () => {
+        if (last === "bad") throw new UnsupportedImageError();
+        return codesByFile[last] ?? [];
+      },
     });
   }
 
-  const sendAlbum = async (t: ReturnType<typeof setup>) => {
-    // Out of order on purpose: photos are numbered by message ID.
-    await t.handle(albumPhoto("c", 13));
-    await t.handle(albumPhoto("a", 11));
-    await t.handle(albumPhoto("b", 12));
+  /** Sends `[fileId, messageId]` photos as one album. Out of order by default: photos are numbered by message ID. */
+  const sendAlbum = async (
+    t: ReturnType<typeof setup>,
+    photos: readonly (readonly [string, number])[] = [
+      ["c", 13],
+      ["a", 11],
+      ["b", 12],
+    ],
+  ) => {
+    for (const [id, messageId] of photos) await t.handle(albumPhoto(id, messageId));
     await t.bot.idle();
   };
 
-  it("sends one workbook with the matched rows, SN first and the photo number last", async () => {
+  it("with a file: one workbook, matched rows then the other codes per photo, and the photo number last", async () => {
     const t = albumSetup(CATALOG);
     await sendAlbum(t);
     assert.equal(t.sent.length, 0);
     assert.equal(t.documents.length, 1);
     const doc = t.documents[0];
     assert.match(doc.document.fileName, /^sn-\d{8}-\d{4}\.xlsx$/);
-    assert.match(doc.caption ?? "", /Знайдено рядків: <b>3<\/b> \(фото зі збігами: 2 з 3\)/);
     assert.equal(doc.reply_parameters?.message_id, 11);
-
-    const book = XLSX.read(doc.document.bytes, { type: "array" });
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[book.SheetNames[0]], { header: 1 });
-    assert.deepEqual(rows, [
+    assert.match(doc.caption ?? "", /^Фото в альбомі: 3\nЗчитано штрихкодів: <b>4<\/b>/);
+    assert.match(doc.caption ?? "", /Знайдено у вашій таблиці рядків: <b>3<\/b>/);
+    assert.match(doc.caption ?? "", /Немає у таблиці \(у файлі лише SN\): <b>1<\/b>/);
+    assert.deepEqual(sheetRows(doc), [
       ["SN", "Model", "Qty", PHOTO_COLUMN_HEADER],
       ["NY3VKG400169", "FiberHome switch", "1", 1],
+      ["NOT-IN-FILE", null, null, 2],
       ["24111805549", "PSU", "3", 3],
       ["NY3VKG400169", "FiberHome switch", "1", 3],
     ]);
+  });
+
+  it("without a file: one SN-only workbook with the photo number, noting that no file is uploaded", async () => {
+    const t = albumSetup();
+    await sendAlbum(t);
+    assert.equal(t.sent.length, 0);
+    const doc = t.documents[0];
+    assert.ok(doc.caption?.endsWith(NO_CATALOG_NOTE));
+    assert.deepEqual(sheetRows(doc), [
+      ["SN", PHOTO_COLUMN_HEADER],
+      ["NY3VKG400169", 1],
+      ["NOT-IN-FILE", 2],
+      ["24111805549", 3],
+      ["NY3VKG400169", 3],
+    ]);
+  });
+
+  it("still sends a workbook when no code is in the file", async () => {
+    const t = albumSetup(parseCatalog(csv("SN\nZZZ\n"), "csv"));
+    await sendAlbum(t);
+    assert.equal(t.sent.length, 0);
+    assert.match(t.documents[0].caption ?? "", /Знайдено у вашій таблиці рядків: <b>0<\/b>/);
+    assert.equal(sheetRows(t.documents[0]).length, 5);
+  });
+
+  it("names the photos without codes and those that failed in the caption", async () => {
+    const t = albumSetup(CATALOG);
+    await sendAlbum(t, [
+      ["a", 11],
+      ["empty", 12],
+      ["bad", 13],
+    ]);
+    const caption = t.documents[0].caption ?? "";
+    assert.match(caption, /Без штрихкодів: фото 2/);
+    assert.match(caption, /Не вдалося обробити: фото 3/);
+  });
+
+  it("sends a text, not a file, when no photo has a code", async () => {
+    const t = albumSetup(CATALOG);
+    await sendAlbum(t, [
+      ["empty", 11],
+      ["bad", 12],
+    ]);
+    assert.equal(t.documents.length, 0);
+    assert.match(t.texts()[0], /На жодному фото штрихкодів не знайдено/);
+    assert.match(t.texts()[0], /Не вдалося обробити: фото 2/);
   });
 
   it("waits for the album instead of answering each photo", async () => {
@@ -402,25 +477,6 @@ describe("album", () => {
     assert.equal(t.downloads.length, 0);
     await t.bot.idle();
     assert.equal(t.documents.length, 1);
-  });
-
-  it("lists each photo's codes when nothing matches", async () => {
-    const t = albumSetup(parseCatalog(csv("SN\nZZZ\n"), "csv"));
-    await sendAlbum(t);
-    assert.equal(t.documents.length, 0);
-    assert.match(t.texts()[0], /Фото 1: <code>NY3VKG400169<\/code>/);
-    assert.match(t.texts()[0], /Фото 2: <code>NOT-IN-FILE<\/code>/);
-  });
-
-  it("without a file, warns once and answers each photo with its codes", async () => {
-    const t = albumSetup();
-    await sendAlbum(t);
-    assert.equal(t.documents.length, 0);
-    assert.equal(t.texts()[0], NO_CATALOG_WARNING);
-    assert.deepEqual(
-      t.sent.slice(1).map((s) => s.reply_parameters?.message_id),
-      [11, 12, 13],
-    );
   });
 });
 

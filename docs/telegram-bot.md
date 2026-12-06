@@ -1,6 +1,6 @@
 # Telegram bot: architecture and decisions
 
-The bot gives the barcode reader a Telegram UI. A user sends a photo, and the bot replies with the decoded codes. A user can also upload an Excel file: the bot then looks up each code in its SN column and replies with the matching rows. This document explains how it is built and why. For setup, see the README's [Telegram bot](../README.md#telegram-bot) section.
+The bot gives the barcode reader a Telegram UI. A user sends a photo, and the bot replies with an Excel file of the decoded codes. A user can also upload an Excel file: the bot then looks up each code in its SN column, and the result file holds the matching rows. This document explains how it is built and why. For setup, see the README's [Telegram bot](../README.md#telegram-bot) section.
 
 ## Overview
 
@@ -12,13 +12,16 @@ Telegram ──POST /webhook──▶ bot/http.ts ──▶ bot/handler.ts ─�
                                                       │                   │
                                                       │          src/decode.ts (same passes as the web UI)
                                                       ▼
-                                            bot/format.ts ──▶ sendMessage (HTML reply)
+                          bot/spreadsheet.ts (matchCodes → result .xlsx) + bot/format.ts (caption)
+                                                      │
+                                                      ▼
+                                       sendDocument (sn-YYYYMMDD-HHMM.xlsx)
 
 Excel lookup (per user):
 
   .xlsx/.xls/.csv document ──▶ bot/spreadsheet.ts (validate, index by SN) ──▶ bot/catalog-store.ts (volume)
-  photo ──▶ decode ──▶ findRows(SN) ──▶ rows as text
-  album ──▶ bot/album.ts (wait for all parts) ──▶ decode each ──▶ findRows ──▶ .xlsx ──▶ sendDocument
+  photo ──▶ decode ──▶ matchCodes (catalog or none) ──▶ .xlsx ──▶ sendDocument
+  album ──▶ bot/album.ts (wait for all parts) ──▶ decode each ──▶ matchCodes ──▶ one .xlsx ──▶ sendDocument
 ```
 
 | File | Role |
@@ -27,12 +30,12 @@ Excel lookup (per user):
 | `bot/config.ts` | Reads and validates env vars. Throws a typed `ConfigError`. |
 | `bot/http.ts` | `POST /webhook` (secret check, body limit, dedup) and `GET /health`. |
 | `bot/handler.ts` | `createBot`: access check, commands, the upload button, spreadsheet uploads, single photos and albums. |
-| `bot/spreadsheet.ts` | Spreadsheet → `Catalog` indexed by SN, and matched rows → result .xlsx (SheetJS). Throws a typed `SpreadsheetError`. |
+| `bot/spreadsheet.ts` | Spreadsheet → `Catalog` indexed by SN; decoded codes → catalog matches (`matchCodes`); result rows → .xlsx (`buildResultWorkbook`). SheetJS. Throws a typed `SpreadsheetError`. |
 | `bot/catalog-store.ts` | Each user's uploaded file on disk, plus a parsed in-memory cache. Throws a typed `CatalogStoreError`. |
 | `bot/album.ts` | Collects the photos of an album (media group) into one batch. |
 | `bot/telegram.ts` | Minimal typed Bot API client. Throws a typed `TelegramApiError`. |
 | `bot/image.ts` | Image bytes → RGBA `Img` via sharp. Throws a typed `UnsupportedImageError`. |
-| `bot/format.ts` | Ukrainian reply texts, HTML escaping, splitting at the 4096-character limit. |
+| `bot/format.ts` | Ukrainian reply texts and result-file captions, HTML escaping. |
 | `bot/queue.ts` | Runs decodes and spreadsheet parsing one at a time. |
 | `src/zxing-node.ts` | zxing wasm setup for Node, shared with `scripts/test-samples.ts`. |
 | `scripts/set-webhook.ts` | Registers the webhook URL, secret, command menu and the bot's descriptions. |
@@ -125,10 +128,7 @@ The texts live in the repo, not in @BotFather, so they are versioned with the co
 
 ## Excel lookup
 
-A user uploads a spreadsheet with an `SN` column. After that:
-- For a **single photo**, the bot replies with every row whose SN equals one of the decoded codes.
-- For an **album**, the bot replies with one .xlsx of the matched rows.
-- Without an uploaded file, a photo still gets its decoded codes, as before, preceded by a warning that no file is uploaded.
+A user uploads a spreadsheet with an `SN` column. After that, the result file of every photo and album holds, for each decoded code, every row whose SN equals it, or the code alone when no row does. Without an uploaded file, the result file has just the decoded codes in an `SN` column (see [Every result is an Excel file](#every-result-is-an-excel-file)).
 
 ### One file per user
 **Decision:** Each Telegram user has their own file. A new upload replaces only that user's file.
@@ -153,7 +153,7 @@ The format is taken from the file extension. The MIME type is used only when the
 **Why:**
 - Exact matching never returns a wrong device.
 - Repeated SNs are shown, not hidden, so the user notices data problems.
-- Rows are matched against the SN only. The other codes on a label (MAC, EAN) are simply not found, and the reply shows matched rows only.
+- Rows are matched against the SN only. The other codes on a label (MAC, EAN) are not found, and they appear in the result file as rows with only their SN, after the matched rows.
 
 Details that keep matching reliable:
 - A numeric SN cell is matched by its full integer value. Excel may display `241118055490` as `2.41E+11`.
@@ -193,15 +193,34 @@ A crash at any point leaves either the old file or the new one in use, never a h
 - Volumes are mounted at runtime, not during the build.
 - Redeploying a service with a volume has a short downtime, because Railway does not run two deployments on one volume. Telegram redelivers updates that arrive meanwhile.
 
+### Every result is an Excel file
+**Decision:** Every photo and every album is answered with one `.xlsx` document, named `sn-YYYYMMDD-HHMM.xlsx` in Kyiv time, whether or not the user has uploaded a file. Its caption is a short summary. The bot no longer lists codes or rows as chat text.
+- **Rows:** one per code read from a photo. A code that matches the uploaded file gets every matching row in full (several if its SN repeats). A code not in the file, or any code when no file is uploaded, gets a row with only its SN. On each photo, the matched rows come first, then the codes not in the file, each group in the order the decoder returned them. A code read twice on one photo is listed once.
+- **Columns:**
+  - With an uploaded file: its SN column first, then its other columns in the file's order. Cell types (numbers, dates) are kept.
+  - Without one: a single `SN` column.
+  - Albums add «Фото №» last. A single photo does not, since it would always be 1.
+- **SN text:** a code that has no catalog row is written as text, so leading zeros survive.
+- **Caption:** how many codes were read; with a file, how many rows were found and how many codes are not in it; for an album, the photo count and which photos had no codes or failed. Without an uploaded file, the caption ends with the note that no file is uploaded. That note used to be a separate message before the reply.
+- **No file when nothing was read:** if no code is read from the photo, or from any photo of an album, the bot replies with a text and tips instead of a file. If a single photo cannot be processed (too large, unsupported, an error), the bot replies with that error as before.
+
+**Why:**
+- Users copy the codes into other systems. A file they can open, filter and paste from is what they need, and it is the same whether or not a file is uploaded.
+- Writing unmatched codes into the file means it always lists everything that was read, so nothing on a label is silently dropped. Matched rows come first, so the useful rows are on top.
+- A caption keeps the reply to one message per photo or album. Telegram allows 1024 characters in a caption. This one holds only counts and at most 10 photo numbers, so it always fits.
+- An empty file carries no information. A text that says nothing was read, with shooting tips, is more useful.
+
+**Trade-off accepted:** the chat no longer shows the codes as tap-to-copy text; the user has to open the file to see them.
+
+**Deploying:** the bot's description (the first-visit text) changed too, so run `npm run bot:webhook` again after deploying.
+
 ### Albums: wait for all photos, reply with one .xlsx
 **Decision:**
 - Telegram delivers an album as separate updates that share a `media_group_id`. `bot/album.ts` collects them until no new photo has arrived for 1.5 s, then processes the album as one batch.
 - Photos are numbered in message order, which is the order Telegram shows.
-- The bot replies with one `.xlsx`, named `sn-YYYYMMDD-HHMM.xlsx` in Kyiv time. Its columns are: SN first, then the other columns in the uploaded file's order, then «Фото №».
-- A row is repeated once for every photo it was found on. Cell types (numbers, dates) are kept.
-- If no photo matches, the reply is a text listing each photo's codes.
-- Photos sent one at a time are not grouped. Each one gets its own text reply.
-- Without an uploaded file, an album gets one warning, then one reply per photo, as before.
+- The bot replies with one `.xlsx` for the whole album, laid out as in [Every result is an Excel file](#every-result-is-an-excel-file), with «Фото №» as the last column. A catalog row is repeated once for every photo it was found on.
+- Photos that could not be processed, or had no codes, are named in the caption by number.
+- Photos sent one at a time are not grouped. Each one gets its own file.
 
 **Why:**
 - Telegram marks neither the first nor the last part of an album, so a quiet period is the only way to know it is complete. Albums arrive within a fraction of a second, so 1.5 s is safe and barely noticeable.
@@ -239,9 +258,9 @@ Every button press is acknowledged with `answerCallbackQuery` first, or the user
 
 - `npm run test:bot` runs the `node:test` suites in `bot/*.test.ts`:
   - config validation
-  - formatting and splitting
-  - handler routing with a fake Telegram client: uploads, single photos, albums, replies with and without a file, `/stop` with its buttons, and the user blocking the bot
-  - spreadsheet parsing (xlsx, xls, UTF-8 and Windows-1251 CSV), SN matching, and the result workbook
+  - captions and the bot descriptions
+  - handler routing with a fake Telegram client: uploads, single photos, albums, result files with and without an uploaded file, `/stop` with its buttons, and the user blocking the bot
+  - spreadsheet parsing (xlsx, xls, UTF-8 and Windows-1251 CSV), SN matching (`matchCodes`), and the result workbook with and without a catalog
   - the file-based catalog store, in a temporary directory
   - album collection
   - the Telegram client's JSON and multipart requests

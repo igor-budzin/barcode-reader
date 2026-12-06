@@ -12,8 +12,8 @@ import type { CatalogStore, StoredCatalog } from "./catalog-store";
 import {
   ERROR_TEXT,
   HELP_TEXT,
+  NOTHING_FOUND_TEXT,
   NOT_AN_IMAGE_TEXT,
-  NO_CATALOG_WARNING,
   STOP_CANCELLED_TEXT,
   STOP_CANCEL_BUTTON_TEXT,
   STOP_CONFIRM_BUTTON_TEXT,
@@ -22,28 +22,25 @@ import {
   UPLOAD_BUTTON_TEXT,
   UPLOAD_ERROR_TEXT,
   accessDeniedText,
-  albumCaption,
-  albumNotInCatalogText,
-  formatCatalogRows,
-  formatResults,
-  notInCatalogText,
+  albumNothingFoundText,
+  resultCaption,
   spreadsheetErrorText,
   stopConfirmText,
   stoppedText,
   uploadPromptText,
   uploadedText,
-  type AlbumPhotoResult,
+  type ResultSummary,
 } from "./format";
 import { UnsupportedImageError } from "./image";
 import {
   type Catalog,
-  type CatalogRow,
-  type PhotoMatch,
+  type ResultRow,
   type SpreadsheetFormat,
   SpreadsheetError,
   XLSX_MIME,
-  buildMatchesWorkbook,
-  findRows,
+  buildResultWorkbook,
+  matchCodes,
+  normalizeSn,
   spreadsheetFormat,
 } from "./spreadsheet";
 import {
@@ -213,7 +210,7 @@ export function createBot(deps: HandlerDeps): Bot {
       });
       return;
     }
-    await handlePhoto(chatId, userId, source.fileId, source.size, reply);
+    await handlePhoto(chatId, userId, message.message_id, source.fileId, source.size);
   }
 
   /** The /stop confirmation buttons. */
@@ -288,69 +285,64 @@ export function createBot(deps: HandlerDeps): Bot {
     }
   }
 
-  async function handlePhoto(chatId: number, userId: number, fileId: string, size: number | undefined, reply: Reply) {
-    const stored = await currentCatalog(userId);
-    if (!stored) await reply(NO_CATALOG_WARNING);
-
+  /** A single photo: its result file, or a text when there is nothing to put in one. */
+  async function handlePhoto(chatId: number, userId: number, messageId: number, fileId: string, size: number | undefined) {
+    const reply = replyTo(chatId, messageId);
+    const catalog = (await currentCatalog(userId))?.catalog;
     await showAction(chatId, "typing");
     const outcome = await processPhoto(userId, fileId, size);
     if (outcome.kind === "failed") {
       await reply(outcome.text);
       return;
     }
-    for (const text of photoReply(outcome.results, stored?.catalog)) await reply(text);
+    if (outcome.results.length === 0) {
+      await reply(NOTHING_FOUND_TEXT);
+      return;
+    }
+    const rows = matchCodes(catalog, codesOf(outcome.results));
+    const workbook = buildResultWorkbook(catalog, rows, { photoColumn: false });
+    await sendResult(chatId, messageId, workbook, summarize(catalog, rows));
   }
 
+  /** An album: one result file for all its photos, with a «Фото №» column. */
   async function handleAlbum(items: readonly AlbumItem[]): Promise<void> {
     // Telegram shows an album in message order; number the photos the same way.
     const photos = [...items].sort((a, b) => a.messageId - b.messageId);
     const { chatId, userId, messageId: firstId } = photos[0];
-    const stored = await currentCatalog(userId);
+    const catalog = (await currentCatalog(userId))?.catalog;
     log.info("album", { userId, photos: photos.length });
 
-    if (!stored) {
-      await replyTo(chatId, firstId)(NO_CATALOG_WARNING);
-      for (const photo of photos) {
-        await showAction(chatId, "typing");
-        const outcome = await processPhoto(userId, photo.fileId, photo.size);
-        const reply = replyTo(chatId, photo.messageId);
-        if (outcome.kind === "failed") await reply(outcome.text);
-        else for (const text of formatResults(outcome.results)) await reply(text);
-      }
-      return;
-    }
-
-    const outcomes: PhotoOutcome[] = [];
-    for (const photo of photos) {
+    const rows: ResultRow[] = [];
+    const withoutCodes: number[] = [];
+    const failed: number[] = [];
+    for (const [i, item] of photos.entries()) {
+      const photo = i + 1;
       await showAction(chatId, "typing");
-      outcomes.push(await processPhoto(userId, photo.fileId, photo.size));
+      const outcome = await processPhoto(userId, item.fileId, item.size);
+      if (outcome.kind === "failed") failed.push(photo);
+      else if (outcome.results.length === 0) withoutCodes.push(photo);
+      else for (const match of matchCodes(catalog, codesOf(outcome.results))) rows.push({ ...match, photo });
     }
 
-    const { catalog } = stored;
-    const matches: PhotoMatch[] = [];
-    let matchedPhotos = 0;
-    outcomes.forEach((outcome, i) => {
-      if (outcome.kind !== "decoded") return;
-      const rows = matchingRows(catalog, outcome.results);
-      if (rows.length > 0) matchedPhotos++;
-      for (const row of rows) matches.push({ photo: i + 1, row });
-    });
-    const failed = outcomes.filter((o) => o.kind === "failed").length;
-    const reply = replyTo(chatId, firstId);
-
-    if (matches.length === 0) {
-      const summary = outcomes.map((o): AlbumPhotoResult => (o.kind === "decoded" ? o : { kind: "failed" }));
-      for (const text of albumNotInCatalogText(summary)) await reply(text);
+    if (rows.length === 0) {
+      await replyTo(chatId, firstId)(albumNothingFoundText(failed));
       return;
     }
+    await sendResult(chatId, firstId, buildResultWorkbook(catalog, rows, { photoColumn: true }), {
+      ...summarize(catalog, rows),
+      album: { photos: photos.length, withoutCodes, failed },
+    });
+  }
 
+  /** Sends a result workbook as a reply to `messageId`. */
+  async function sendResult(chatId: number, messageId: number, bytes: Uint8Array, summary: ResultSummary) {
     await showAction(chatId, "upload_document");
     await telegram.sendDocument({
       chat_id: chatId,
-      document: { fileName: resultFileName(now()), mimeType: XLSX_MIME, bytes: buildMatchesWorkbook(catalog, matches) },
-      caption: albumCaption(matches.length, matchedPhotos, photos.length, failed),
+      document: { fileName: resultFileName(now()), mimeType: XLSX_MIME, bytes },
+      caption: resultCaption(summary),
       parse_mode: "HTML",
-      reply_parameters: { message_id: firstId, allow_sending_without_reply: true },
+      reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
       reply_markup: MAIN_KEYBOARD,
     });
   }
@@ -382,21 +374,16 @@ export function createBot(deps: HandlerDeps): Bot {
   };
 }
 
-/**
- * The reply for one photo. Without a catalog: the decoded codes, as before.
- * With one: the matching rows, or the codes when none of them is in it.
- */
-function photoReply(results: readonly Found[], catalog: Catalog | undefined): string[] {
-  if (!catalog || results.length === 0) return formatResults(results);
-  const rows = matchingRows(catalog, results);
-  return rows.length > 0 ? formatCatalogRows(catalog, rows) : notInCatalogText(results);
+function codesOf(results: readonly Found[]): string[] {
+  return results.map((r) => r.text);
 }
 
-/** Catalog rows matching any of a photo's codes, each row once, in code order. */
-function matchingRows(catalog: Catalog, results: readonly Found[]): CatalogRow[] {
-  const rows = new Set<CatalogRow>();
-  for (const result of results) for (const row of findRows(catalog, result.text)) rows.add(row);
-  return [...rows];
+/** Counts for the caption. A code is counted once per photo, however many catalog rows it matched. */
+function summarize(catalog: Catalog | undefined, rows: readonly ResultRow[]): Omit<ResultSummary, "album"> {
+  const codes = new Set(rows.map((r) => `${r.photo ?? 0}:${normalizeSn(r.code)}`)).size;
+  if (!catalog) return { codes, lookup: undefined };
+  const found = rows.filter((r) => r.row !== undefined).length;
+  return { codes, lookup: { rows: found, missing: rows.length - found } };
 }
 
 /** E.g. `sn-20261203-2045.xlsx`, in Kyiv time like the rest of the bot's dates. */

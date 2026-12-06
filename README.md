@@ -7,7 +7,7 @@ Finds and decodes barcodes in still images (photos, scans, screenshots) entirely
 - Input: file picker (several files at once), drag & drop, paste from the clipboard (Ctrl+V).
 - Output: each barcode outlined on the image, with format, text and a Copy button. **Copy all** and **Export CSV** cover the whole batch.
 - The interface is in Ukrainian. UI strings live in `index.html`, `src/ui.ts` and `src/main.ts`.
-- Also available as a [Telegram bot](#telegram-bot): send it a photo and it replies with the codes. The bot decodes on the server. Upload an Excel file to the bot, and it looks up the codes in the file's SN column.
+- Also available as a [Telegram bot](#telegram-bot): send it a photo and it replies with an Excel file of the codes. The bot decodes on the server. Upload an Excel file to the bot, and it looks up the codes in the file's SN column.
 
 ## Usage
 
@@ -42,11 +42,11 @@ For checksum-less formats (Code 39, ITF, Codabar), the scanline pass only report
 
 ## Telegram bot
 
-Users send the bot a photo or an image file. It replies with every barcode found, each value tap-to-copy. When it finds several codes, it adds a block with all of them.
-- **Excel lookup:** tap «📤 Завантажити Excel» and send an `.xlsx`, `.xls` or `.csv` file whose first row has an `SN` column. Each user has their own file, and a new upload replaces it.
-  - A single photo is answered with the matching row(s): SN first, then every other cell.
-  - An album (several photos sent at once) is answered with an `.xlsx` of the matched rows: SN first, then the other columns, then the photo number.
-  - Until a file is uploaded, the bot shows a warning and then the decoded codes as usual.
+Users send the bot a photo, an image file, or an album of several photos. The bot always replies with an `.xlsx` file (`sn-YYYYMMDD-HHMM.xlsx`) that has one row per code read, with a short summary as its caption. Albums get one file for all their photos, with an extra «Фото №» column. If no code is read at all, the bot replies with a text instead.
+- **Without an uploaded Excel file**, the result file has only the `SN` column (plus «Фото №» for albums). The caption says that no file is uploaded.
+- **Excel lookup:** tap «📤 Завантажити Excel» and send an `.xlsx`, `.xls` or `.csv` file whose first row has an `SN` column. Each user has their own file, and a new upload replaces it. After that, the result file has the uploaded file's columns, SN first:
+  - a code found in the SN column gets its full row (every row, if the SN repeats);
+  - a code not in it gets a row with only its SN filled.
 - **/stop** asks for confirmation with buttons, then deletes the user's Excel file and hides the upload button. `/start` brings the button back. Blocking the bot in Telegram also deletes the user's file.
 - It runs the same decoder as the web UI (all passes, deep scan on), on the server.
 - Only whitelisted Telegram users can use it. Anyone else is told their user ID, so they can ask for access.

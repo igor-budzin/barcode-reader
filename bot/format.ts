@@ -4,12 +4,11 @@
  * Every user- or barcode-supplied string goes through `escapeHtml`, because
  * Telegram rejects the whole message on malformed HTML.
  */
-import type { Found } from "../src/decode";
 import type { CatalogMeta, StoredCatalog } from "./catalog-store";
-import { type Catalog, type CatalogRow, type SpreadsheetErrorReason, snFirstOrder } from "./spreadsheet";
+import type { Catalog, SpreadsheetErrorReason } from "./spreadsheet";
 
-/** Telegram's limit is 4096 characters after entity parsing; raw HTML is longer, so this is safe. */
-export const MAX_MESSAGE_LENGTH = 4096;
+/** Telegram's limit for a document caption, after entity parsing; raw HTML is longer, so this is safe. */
+export const MAX_CAPTION_LENGTH = 1024;
 
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -32,7 +31,7 @@ export const BOT_DESCRIPTION = [
   "",
   "Як почати:",
   "1. Натисніть «Почати» внизу.",
-  "2. Надішліть фото зі штрихкодом — відповім його вмістом.",
+  "2. Надішліть фото зі штрихкодом — відповім Excel-файлом із зчитаними SN.",
   `3. Щоб шукати коди в таблиці, натисніть «${UPLOAD_BUTTON_TEXT}» і надішліть файл .xlsx, .xls або .csv зі стовпцем SN.`,
   "",
   "Доступ — лише для дозволених користувачів.",
@@ -44,20 +43,19 @@ export const BOT_SHORT_DESCRIPTION = "Зчитую штрихкоди з фот�
 export const HELP_TEXT = [
   "<b>Зчитувач штрихкодів</b>",
   "",
-  "Надішліть фото з одним або кількома штрихкодами (Code 128, EAN, QR, DataMatrix та інші) — я відповім їхнім вмістом.",
+  "Надішліть фото з одним або кількома штрихкодами (Code 128, EAN, QR, DataMatrix та інші) або альбом з кількох фото — я відповім Excel-файлом зі стовпцем <b>SN</b>, по рядку на кожен зчитаний код.",
   "",
-  `<b>Пошук в Excel.</b> Натисніть «${UPLOAD_BUTTON_TEXT}» і надішліть таблицю зі стовпцем <b>SN</b>. Тоді на фото я відповім рядком з таблиці, а на альбом з кількох фото — Excel-файлом зі знайденими рядками.`,
+  `<b>Пошук в Excel.</b> Натисніть «${UPLOAD_BUTTON_TEXT}» і надішліть таблицю зі стовпцем <b>SN</b>. Тоді у файлі-відповіді для знайдених кодів будуть повні рядки з вашої таблиці.`,
   "",
   "Порада: надсилайте зображення <b>як файл</b> (📎 → Файл). Звичайні фото Telegram стискає, і дрібні штрихкоди можуть не прочитатися.",
   "",
   "/stop — зупинити бота й видалити свій Excel-файл.",
 ].join("\n");
 
-export const NOTHING_FOUND_TEXT = [
-  "Штрихкодів не знайдено.",
-  "",
-  "Спробуйте надіслати зображення <b>як файл</b>, без стиснення, або сфотографуйте штрихкод ближче та різкіше.",
-].join("\n");
+const SHOOTING_TIP =
+  "Спробуйте надіслати зображення <b>як файл</b>, без стиснення, або сфотографуйте штрихкод ближче та різкіше.";
+
+export const NOTHING_FOUND_TEXT = ["Штрихкодів не знайдено.", "", SHOOTING_TIP].join("\n");
 
 export const NOT_AN_IMAGE_TEXT =
   "Надішліть зображення (JPEG, PNG, WebP) — фото або файлом. Таблиці приймаються у форматах .xlsx, .xls і .csv.";
@@ -71,11 +69,6 @@ export const ERROR_TEXT = "Сталася помилка під час обро�
 
 export const UPLOAD_ERROR_TEXT = "Сталася помилка під час збереження файлу. Спробуйте ще раз.";
 
-export const NO_CATALOG_WARNING = [
-  "⚠️ Excel-файл ще не завантажено, тому показую лише штрихкоди.",
-  `Натисніть «${UPLOAD_BUTTON_TEXT}», щоб шукати їх у таблиці за стовпцем SN.`,
-].join("\n");
-
 export function accessDeniedText(userId: number): string {
   return [
     "У вас немає доступу до цього бота.",
@@ -84,52 +77,64 @@ export function accessDeniedText(userId: number): string {
   ].join("\n");
 }
 
-/**
- * Formats decoded barcodes as one or more messages. Each value is in
- * `<code>` so a tap copies it; with several codes, a final block lists all
- * values for copying at once.
- */
-export function formatResults(results: readonly Found[]): string[] {
-  if (results.length === 0) return [NOTHING_FOUND_TEXT];
+// ---------------------------------------------------------------------------
+// Result file
+// ---------------------------------------------------------------------------
 
-  const lines = [`Знайдено штрихкодів: <b>${results.length}</b>`, ""];
-  results.forEach((r, i) => {
-    lines.push(`${i + 1}. <code>${escapeHtml(r.text)}</code>  <i>${escapeHtml(r.format)}</i>`);
-  });
-  if (results.length > 1) {
-    lines.push("", "Усі значення:", `<pre>${escapeHtml(results.map((r) => r.text).join("\n"))}</pre>`);
-  }
-  return splitMessage(lines);
+/** Closes the result caption when no Excel file is uploaded. */
+export const NO_CATALOG_NOTE = [
+  "⚠️ Excel-файл ще не завантажено, тому у файлі лише SN.",
+  `Натисніть «${UPLOAD_BUTTON_TEXT}», щоб шукати коди у вашій таблиці за стовпцем SN.`,
+].join("\n");
+
+/** What the result file of a photo or album holds. */
+export interface ResultSummary {
+  /** Codes read: distinct per photo, summed over an album's photos. */
+  readonly codes: number;
+  /** The catalog lookup; `undefined` when no catalog is uploaded. */
+  readonly lookup:
+    | {
+        /** Catalog rows in the file. */
+        readonly rows: number;
+        /** Codes not in the catalog, in the file with only their SN. */
+        readonly missing: number;
+      }
+    | undefined;
+  /** Set for an album. Photo numbers are 1-based, in album order. */
+  readonly album?: {
+    readonly photos: number;
+    readonly withoutCodes: readonly number[];
+    readonly failed: readonly number[];
+  };
 }
 
-/**
- * Packs lines into messages of at most `MAX_MESSAGE_LENGTH` characters,
- * breaking only between lines so no HTML tag is cut. A single line longer
- * than the limit (a huge QR payload) is shortened.
- */
-export function splitMessage(lines: readonly string[], limit = MAX_MESSAGE_LENGTH): string[] {
-  const messages: string[] = [];
-  let current = "";
-  for (const raw of lines) {
-    const line = raw.length > limit ? shorten(raw, limit) : raw;
-    const next = current === "" ? line : `${current}\n${line}`;
-    if (next.length > limit) {
-      messages.push(current);
-      current = line;
-    } else {
-      current = next;
-    }
+/** Caption of the result file sent for a photo or an album. Counts only, so it stays far below `MAX_CAPTION_LENGTH`. */
+export function resultCaption(summary: ResultSummary): string {
+  const { codes, lookup, album } = summary;
+  const lines: string[] = [];
+  if (album) lines.push(`Фото в альбомі: ${album.photos}`);
+  lines.push(`Зчитано штрихкодів: <b>${codes}</b>`);
+  if (lookup) {
+    lines.push(`Знайдено у вашій таблиці рядків: <b>${lookup.rows}</b>`);
+    if (lookup.missing > 0) lines.push(`Немає у таблиці (у файлі лише SN): <b>${lookup.missing}</b>`);
   }
-  if (current !== "") messages.push(current);
-  return messages;
+  if (album && album.withoutCodes.length > 0) lines.push(`Без штрихкодів: ${photoList(album.withoutCodes)}`);
+  if (album && album.failed.length > 0) lines.push(`Не вдалося обробити: ${photoList(album.failed)}`);
+  if (!lookup) lines.push("", NO_CATALOG_NOTE);
+  return lines.join("\n");
 }
 
-/** Plain-text fallback for an over-long line: tags stripped, so the cut cannot break HTML. */
-function shorten(line: string, limit: number): string {
-  const suffix = " …";
-  const plain = line.replace(/<[^>]*>/g, "");
-  // Avoid cutting through an entity such as &amp;.
-  return plain.slice(0, limit - suffix.length).replace(/&[a-z]*$/, "") + suffix;
+/** No code was read from any photo of an album, so no file is sent. */
+export function albumNothingFoundText(failed: readonly number[]): string {
+  const lines = ["На жодному фото штрихкодів не знайдено."];
+  if (failed.length > 0) lines.push(`Не вдалося обробити: ${photoList(failed)}`);
+  lines.push("", SHOOTING_TIP);
+  return lines.join("\n");
+}
+
+/** E.g. "фото 2, 5". */
+function photoList(photos: readonly number[]): string {
+  return `фото ${photos.join(", ")}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -184,60 +189,6 @@ const SPREADSHEET_ERROR_TEXTS: Readonly<Record<SpreadsheetErrorReason, string>> 
 /** Why an upload was rejected; the previous file stays in use. */
 export function spreadsheetErrorText(reason: SpreadsheetErrorReason): string {
   return `❌ ${SPREADSHEET_ERROR_TEXTS[reason]}\n\nФайл не збережено, попередній (якщо був) залишився без змін.`;
-}
-
-/**
- * The catalog rows found for one photo, one block per row: the SN first
- * (tap to copy), then every non-empty cell as "Header: value".
- */
-export function formatCatalogRows(catalog: Catalog, rows: readonly CatalogRow[]): string[] {
-  const order = snFirstOrder(catalog);
-  const lines = [`Знайдено у файлі рядків: <b>${rows.length}</b>`];
-  for (const row of rows) {
-    lines.push("");
-    for (const column of order) {
-      const text = row.texts[column].trim();
-      if (column === catalog.snColumn) {
-        lines.push(`<b>${escapeHtml(catalog.headers[column])}</b>: <code>${escapeHtml(row.sn)}</code>`);
-      } else if (text !== "") {
-        lines.push(`<b>${escapeHtml(catalog.headers[column])}</b>: ${escapeHtml(text)}`);
-      }
-    }
-  }
-  return splitMessage(lines);
-}
-
-/** None of a photo's codes is in the catalog: say so and show what was read. */
-export function notInCatalogText(results: readonly Found[]): string[] {
-  return splitMessage([
-    "Цих штрихкодів немає у файлі (стовпець SN):",
-    "",
-    ...results.map((r) => `<code>${escapeHtml(r.text)}</code>`),
-  ]);
-}
-
-/** What one album photo produced. */
-export type AlbumPhotoResult =
-  | { readonly kind: "decoded"; readonly results: readonly Found[] }
-  | { readonly kind: "failed" };
-
-/** No photo of an album matched the catalog: list what each photo produced. */
-export function albumNotInCatalogText(photos: readonly AlbumPhotoResult[]): string[] {
-  const lines = ["Жодного штрихкоду з цих фото немає у файлі (стовпець SN).", ""];
-  photos.forEach((photo, i) => {
-    const label = `Фото ${i + 1}:`;
-    if (photo.kind === "failed") lines.push(`${label} не вдалося обробити`);
-    else if (photo.results.length === 0) lines.push(`${label} штрихкодів не знайдено`);
-    else lines.push(`${label} ${photo.results.map((r) => `<code>${escapeHtml(r.text)}</code>`).join(", ")}`);
-  });
-  return splitMessage(lines);
-}
-
-/** Caption of the result workbook sent for an album. */
-export function albumCaption(rows: number, matchedPhotos: number, totalPhotos: number, failedPhotos: number): string {
-  const lines = [`Знайдено рядків: <b>${rows}</b> (фото зі збігами: ${matchedPhotos} з ${totalPhotos})`];
-  if (failedPhotos > 0) lines.push(`Не вдалося обробити фото: ${failedPhotos}`);
-  return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------

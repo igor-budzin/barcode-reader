@@ -1,6 +1,7 @@
 /**
  * Reads a user's spreadsheet (.xlsx, .xls, .csv) into a `Catalog` indexed
- * by its SN column, and writes the matched rows back out as .xlsx.
+ * by its SN column, looks decoded codes up in it, and writes the result
+ * rows out as .xlsx (with or without a catalog).
  *
  * Uses SheetJS, the only maintained library that reads all three formats.
  * It is installed from the SheetJS CDN, because the npm registry copy
@@ -149,28 +150,88 @@ export function parseCatalog(bytes: Uint8Array, format: SpreadsheetFormat): Cata
   return { headers, snColumn, rows, index, duplicateSns, rowsWithoutSn };
 }
 
-/** A catalog row found on a photo of an album. */
-export interface PhotoMatch {
-  /** 1-based position of the photo in the album. */
-  readonly photo: number;
-  readonly row: CatalogRow;
+/** A decoded code, with the catalog row it matched. */
+export interface CodeMatch {
+  /** The code as decoded. It is the SN of a result row that has no catalog row. */
+  readonly code: string;
+  /** The matched catalog row; `undefined` when the code is not in the catalog, or there is no catalog. */
+  readonly row: CatalogRow | undefined;
 }
+
+/**
+ * Looks up the codes read from one photo. Each matched catalog row is one
+ * entry (an SN repeated in the catalog gives several), and each code not in
+ * the catalog is one entry with no row. Matched entries come first, then
+ * the unmatched ones, each group in code order. A code read twice counts
+ * once. Without a catalog every code is unmatched.
+ */
+export function matchCodes(catalog: Catalog | undefined, codes: readonly string[]): CodeMatch[] {
+  const matched: CodeMatch[] = [];
+  const unmatched: CodeMatch[] = [];
+  const seen = new Set<string>();
+  for (const code of codes) {
+    const key = normalizeSn(code);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rows = catalog ? findRows(catalog, code) : [];
+    if (rows.length === 0) unmatched.push({ code, row: undefined });
+    for (const row of rows) matched.push({ code, row });
+  }
+  return [...matched, ...unmatched];
+}
+
+/** One row of the result workbook. */
+export interface ResultRow extends CodeMatch {
+  /** 1-based position of the photo in an album; `undefined` for a single photo. */
+  readonly photo?: number;
+}
+
+export interface ResultWorkbookOptions {
+  /** Adds the «Фото №» column. Used for albums. */
+  readonly photoColumn: boolean;
+}
+
+/** Header of the SN column when there is no catalog to take it from. */
+export const SN_COLUMN_HEADER = "SN";
 
 /** Header of the column that says which album photo a row was found on. */
 export const PHOTO_COLUMN_HEADER = "Фото №";
 
 /**
- * Writes matched rows as an .xlsx workbook: the SN column first, then the
- * other columns in the uploaded file's order, then the photo number.
+ * Writes the result rows as an .xlsx workbook.
+ *
+ * Columns: with a catalog, its SN column first and then its other columns
+ * in the uploaded file's order; without one, the SN column alone. Then
+ * «Фото №» if `options.photoColumn` is set. A row with a catalog row keeps
+ * that row's cell types (numbers, dates). A row without one has only its
+ * SN, written as text so leading zeros survive.
  */
-export function buildMatchesWorkbook(catalog: Catalog, matches: readonly PhotoMatch[]): Uint8Array {
-  const order = snFirstOrder(catalog);
-  const aoa: CellValue[][] = [
-    [...order.map((c) => catalog.headers[c]), PHOTO_COLUMN_HEADER],
-    ...matches.map(({ photo, row }) => [...order.map((c) => row.values[c]), photo]),
+export function buildResultWorkbook(
+  catalog: Catalog | undefined,
+  rows: readonly ResultRow[],
+  options: ResultWorkbookOptions,
+): Uint8Array {
+  const order = catalog ? snFirstOrder(catalog) : [0];
+  const headers = [
+    ...(catalog ? order.map((c) => catalog.headers[c]) : [SN_COLUMN_HEADER]),
+    ...(options.photoColumn ? [PHOTO_COLUMN_HEADER] : []),
   ];
-  const sheet = XLSX.utils.aoa_to_sheet(aoa, { cellDates: true });
-  sheet["!cols"] = [...order.map((c) => columnWidth(catalog, c, matches)), { wch: PHOTO_COLUMN_HEADER.length + 2 }];
+  // Values and display texts side by side: the texts size the columns.
+  const values: CellValue[][] = [headers];
+  const texts: string[][] = [headers];
+  for (const { code, row, photo } of rows) {
+    const rowValues: CellValue[] = row ? order.map((c) => row.values[c]) : [code, ...order.slice(1).map(() => null)];
+    const rowTexts = row ? order.map((c) => row.texts[c]) : [code, ...order.slice(1).map(() => "")];
+    if (options.photoColumn) {
+      rowValues.push(photo ?? null);
+      rowTexts.push(photo === undefined ? "" : String(photo));
+    }
+    values.push(rowValues);
+    texts.push(rowTexts);
+  }
+
+  const sheet = XLSX.utils.aoa_to_sheet(values, { cellDates: true });
+  sheet["!cols"] = headers.map((_, c) => ({ wch: Math.min(Math.max(...texts.map((t) => t[c].length)) + 2, 60) }));
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, "Знайдено");
   const out: ArrayBuffer = XLSX.write(book, { type: "array", bookType: "xlsx", compression: true });
@@ -234,10 +295,4 @@ function cellText(cell: XLSX.CellObject | undefined): string {
 function snText(cell: XLSX.CellObject | undefined): string {
   if (cell?.t === "n" && typeof cell.v === "number" && Number.isSafeInteger(cell.v)) return String(cell.v);
   return cellText(cell).trim();
-}
-
-function columnWidth(catalog: Catalog, column: number, matches: readonly PhotoMatch[]): XLSX.ColInfo {
-  let longest = catalog.headers[column].length;
-  for (const { row } of matches) longest = Math.max(longest, row.texts[column].length);
-  return { wch: Math.min(longest + 2, 60) };
 }

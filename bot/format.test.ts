@@ -1,29 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Found } from "../src/decode";
 import {
   BOT_DESCRIPTION,
   BOT_SHORT_DESCRIPTION,
+  MAX_CAPTION_LENGTH,
   MAX_DESCRIPTION_LENGTH,
-  MAX_MESSAGE_LENGTH,
   MAX_SHORT_DESCRIPTION_LENGTH,
-  NOTHING_FOUND_TEXT,
+  NO_CATALOG_NOTE,
+  albumNothingFoundText,
   escapeHtml,
-  formatResults,
-  splitMessage,
+  resultCaption,
 } from "./format";
-
-const found = (text: string, format = "Code128"): Found => ({
-  text,
-  format,
-  pass: "default",
-  corners: [
-    { x: 0, y: 0 },
-    { x: 1, y: 0 },
-    { x: 1, y: 1 },
-    { x: 0, y: 1 },
-  ],
-});
 
 describe("escapeHtml", () => {
   it("escapes the characters Telegram HTML treats specially", () => {
@@ -31,51 +18,49 @@ describe("escapeHtml", () => {
   });
 });
 
-describe("formatResults", () => {
-  it("returns the hint when nothing is found", () => {
-    assert.deepEqual(formatResults([]), [NOTHING_FOUND_TEXT]);
+describe("resultCaption", () => {
+  it("without a catalog: the code count, closed by the no-catalog note", () => {
+    const caption = resultCaption({ codes: 2, lookup: undefined });
+    assert.equal(caption, `Зчитано штрихкодів: <b>2</b>\n\n${NO_CATALOG_NOTE}`);
   });
 
-  it("lists one code without the copy-all block", () => {
-    const [text, ...rest] = formatResults([found("803AF4A935B0")]);
-    assert.equal(rest.length, 0);
-    assert.match(text, /<code>803AF4A935B0<\/code>/);
-    assert.doesNotMatch(text, /<pre>/);
+  it("with a catalog: rows found and codes missing from it", () => {
+    const caption = resultCaption({ codes: 3, lookup: { rows: 2, missing: 1 } });
+    assert.match(caption, /Знайдено у вашій таблиці рядків: <b>2<\/b>/);
+    assert.match(caption, /Немає у таблиці \(у файлі лише SN\): <b>1<\/b>/);
+    assert.doesNotMatch(caption, /не завантажено/);
   });
 
-  it("adds a copy-all block for several codes", () => {
-    const [text] = formatResults([found("803AF4A935B0"), found("NY3VKG400169")]);
-    assert.match(text, /<b>2<\/b>/);
-    assert.match(text, /<pre>803AF4A935B0\nNY3VKG400169<\/pre>/);
+  it("leaves out the missing line when every code is in the catalog", () => {
+    assert.doesNotMatch(resultCaption({ codes: 1, lookup: { rows: 1, missing: 0 } }), /Немає у таблиці/);
   });
 
-  it("escapes barcode content", () => {
-    const [text] = formatResults([found("<script>&", "QRCode")]);
-    assert.match(text, /<code>&lt;script&gt;&amp;<\/code>/);
+  it("for an album: the photo count, and which photos had no codes or failed", () => {
+    const caption = resultCaption({
+      codes: 4,
+      lookup: { rows: 4, missing: 0 },
+      album: { photos: 5, withoutCodes: [2], failed: [4, 5] },
+    });
+    assert.match(caption, /^Фото в альбомі: 5\n/);
+    assert.match(caption, /Без штрихкодів: фото 2/);
+    assert.match(caption, /Не вдалося обробити: фото 4, 5/);
   });
 
-  it("keeps every message within Telegram's limit", () => {
-    const many = Array.from({ length: 16 }, (_, i) => found(`${i}`.repeat(900), "QRCode"));
-    const messages = formatResults(many);
-    assert.ok(messages.length > 1);
-    for (const m of messages) assert.ok(m.length <= MAX_MESSAGE_LENGTH, `message of ${m.length} chars`);
+  it("stays within Telegram's caption limit for the largest album", () => {
+    const all = Array.from({ length: 10 }, (_, i) => i + 1);
+    const caption = resultCaption({
+      codes: 999,
+      lookup: undefined,
+      album: { photos: 10, withoutCodes: all, failed: all },
+    });
+    assert.ok(caption.length <= MAX_CAPTION_LENGTH, `${caption.length} chars`);
   });
 });
 
-describe("splitMessage", () => {
-  it("breaks only between lines", () => {
-    assert.deepEqual(splitMessage(["aaaa", "bbbb", "cc"], 9), ["aaaa\nbbbb", "cc"]);
-  });
-
-  it("shortens a single over-long line to plain text", () => {
-    const [only] = splitMessage([`<pre>${"x".repeat(50)}</pre>`], 20);
-    assert.equal(only.length, 20);
-    assert.doesNotMatch(only, /</);
-  });
-
-  it("does not leave a cut entity", () => {
-    const [only] = splitMessage([`${"x".repeat(15)}&amp;&amp;`], 20);
-    assert.doesNotMatch(only, /&[a-z]*\s…$/);
+describe("albumNothingFoundText", () => {
+  it("names the photos that failed, if any", () => {
+    assert.match(albumNothingFoundText([1, 3]), /Не вдалося обробити: фото 1, 3/);
+    assert.doesNotMatch(albumNothingFoundText([]), /Не вдалося/);
   });
 });
 

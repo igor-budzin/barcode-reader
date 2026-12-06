@@ -3,9 +3,11 @@ import { describe, it } from "node:test";
 import * as XLSX from "xlsx";
 import {
   PHOTO_COLUMN_HEADER,
+  SN_COLUMN_HEADER,
   SpreadsheetError,
-  buildMatchesWorkbook,
+  buildResultWorkbook,
   findRows,
+  matchCodes,
   parseCatalog,
   spreadsheetFormat,
   type CellValue,
@@ -111,7 +113,41 @@ describe("parseCatalog", () => {
   });
 });
 
-describe("buildMatchesWorkbook", () => {
+describe("matchCodes", () => {
+  const catalog = parseCatalog(utf8("SN,Place\nA,1\nB,2\nA,3\n"), "csv");
+  const places = (matches: ReturnType<typeof matchCodes>) => matches.map((m) => [m.code, m.row?.texts[1]]);
+
+  it("lists matched rows first, then the codes not in the catalog, each in code order", () => {
+    assert.deepEqual(places(matchCodes(catalog, ["X", "b", "Y", "a"])), [
+      ["b", "2"],
+      ["a", "1"],
+      ["a", "3"],
+      ["X", undefined],
+      ["Y", undefined],
+    ]);
+  });
+
+  it("counts a code read twice once", () => {
+    assert.deepEqual(places(matchCodes(catalog, ["B", " b", "X", "x"])), [
+      ["B", "2"],
+      ["X", undefined],
+    ]);
+  });
+
+  it("leaves every code unmatched without a catalog", () => {
+    assert.deepEqual(places(matchCodes(undefined, ["A", "B"])), [
+      ["A", undefined],
+      ["B", undefined],
+    ]);
+  });
+});
+
+describe("buildResultWorkbook", () => {
+  const read = (bytes: Uint8Array) => {
+    const book = XLSX.read(bytes, { type: "array", cellDates: true });
+    return XLSX.utils.sheet_to_json<CellValue[]>(book.Sheets[book.SheetNames[0]], { header: 1, defval: null });
+  };
+
   it("puts SN first, keeps the other columns in order and their types, and adds the photo number", () => {
     const date = new Date(Date.UTC(2026, 0, 15));
     const catalog = parseCatalog(
@@ -125,16 +161,46 @@ describe("buildMatchesWorkbook", () => {
       ),
       "xlsx",
     );
-    const bytes = buildMatchesWorkbook(catalog, [
-      { photo: 2, row: catalog.rows[1] },
-      { photo: 1, row: catalog.rows[0] },
-    ]);
-    const book = XLSX.read(bytes, { type: "array", cellDates: true });
-    const rows = XLSX.utils.sheet_to_json<CellValue[]>(book.Sheets[book.SheetNames[0]], { header: 1 });
+    const rows = read(
+      buildResultWorkbook(
+        catalog,
+        [
+          { code: "Z9", row: catalog.rows[1], photo: 2 },
+          { code: "NY3", row: catalog.rows[0], photo: 1 },
+        ],
+        { photoColumn: true },
+      ),
+    );
     assert.deepEqual(rows[0], ["SN", "Model", "Qty", "Arrived", PHOTO_COLUMN_HEADER]);
     assert.deepEqual(rows[1].slice(0, 3), ["Z9", "PSU", 1]);
     assert.equal(rows[1][4], 2);
     assert.ok(rows[1][3] instanceof Date);
     assert.deepEqual(rows[2].slice(0, 3), ["NY3", "Switch", 2]);
+  });
+
+  it("writes a code not in the catalog with only its SN, as text", () => {
+    const catalog = parseCatalog(utf8("Model,SN\nSwitch,NY3\n"), "csv");
+    const rows = read(buildResultWorkbook(catalog, [{ code: "00123", row: undefined }], { photoColumn: false }));
+    assert.deepEqual(rows, [
+      ["SN", "Model"],
+      ["00123", null],
+    ]);
+  });
+
+  it("without a catalog: the SN column only, plus the photo number for an album", () => {
+    const codes = [
+      { code: "A1", row: undefined, photo: 1 },
+      { code: "B2", row: undefined, photo: 2 },
+    ];
+    assert.deepEqual(read(buildResultWorkbook(undefined, codes, { photoColumn: false })), [
+      [SN_COLUMN_HEADER],
+      ["A1"],
+      ["B2"],
+    ]);
+    assert.deepEqual(read(buildResultWorkbook(undefined, codes, { photoColumn: true })), [
+      [SN_COLUMN_HEADER, PHOTO_COLUMN_HEADER],
+      ["A1", 1],
+      ["B2", 2],
+    ]);
   });
 });
